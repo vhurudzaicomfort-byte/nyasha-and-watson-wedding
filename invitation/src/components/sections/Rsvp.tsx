@@ -172,7 +172,7 @@ export function Rsvp({ invitation, guest, compact }: Props) {
                   ? "Waiting for approval."
                   : serverMessage ||
                   (saved.attendance === "attending"
-                    ? "Your response has been received. We cannot wait to celebrate with you."
+                    ? "Accepted."
                     : "Your response has been received. Thank you for letting us know.")}
               </p>
               <dl className={styles.summary}>
