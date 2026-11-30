@@ -7,13 +7,12 @@
 //                           email, then by name the way people write it: titles
 //                           ignored, every recognisable name word must belong to
 //                           one invitation (assets/js/guest-match.js). A name
-//                           alone may only claim an unanswered invitation. Only
-//                           guests on the list can RSVP: anyone we can't match is
-//                           refused (403, notListed) and nothing is stored.
-//                           Also refused (403) once an RSVP deadline has passed.
-//                           (Requests made before this rule can still be approved
-//                           in the portal; GET ?request keeps reporting them.)
-const { readData, writeData } = require("../lib/blob-store");
+//                           alone may only claim an unanswered invitation. Anyone
+//                           we can't match is told their RSVP is waiting for
+//                           approval (202, mode "pending") and it is held in
+//                           Approvals for the couple to accept or decline.
+//                           Refused (403) once an RSVP deadline has passed.
+const { readData, writeData, newId } = require("../lib/blob-store");
 const Fields = require("../assets/js/guest-fields.js");
 const Match = require("../assets/js/guest-match.js");
 const Auth = require("../lib/auth");
@@ -21,6 +20,7 @@ const Devices = require("../lib/devices");
 
 const CHANNELS = ["web", "whatsapp", "sms", "email", "call"];
 
+function normReqName(n) { return String(n || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function splitName(name) {
   var parts = String(name || "").trim().split(/\s+/);
   return { firstName: parts.shift() || "", lastName: parts.join(" ") };
@@ -142,15 +142,37 @@ module.exports = async function handler(req, res) {
       return;
     }
 
-    // Not on the guest list (by personal link, full name, phone or email): only invited
-    // guests can RSVP, so nothing is recorded.
-    if (!splitName(body.name).firstName && !phone && !email) { res.status(400).json({ error: "Please enter your full name" }); return; }
-    var why = nameHint === "shared"
-      ? "A few invitations match that name. Please add the phone number or email address the couple has for you, or open your personal invitation link."
-      : nameHint === "answered"
-        ? "This invitation already has a reply. To change it, open your personal invitation link, or add the phone number or email address on your invitation."
-        : "Sorry, we couldn't find you on the guest list. Please use your full name as it appears on your invitation, or the phone number or email address the couple has for you.";
-    res.status(403).json({ ok: false, notListed: true, error: why });
+    // Not matched to an invitation (by personal link, name, phone or email): the guest
+    // just sees their RSVP confirmed as waiting for approval, and the couple decide in
+    // the portal (Approvals), where it can be linked to the right invitation.
+    var nameParts = splitName(body.name);
+    if (!nameParts.firstName) { res.status(400).json({ error: "Please enter your full name" }); return; }
+    var fullN = normReqName(body.name);
+    var reqRec = (data2.requests = data2.requests || []).find(function (r) {
+      if (r.status !== "pending") return false;
+      if (body.requestId && r.id === body.requestId) return true;
+      return (phone && r.phone && Match.samePhone(r.phone, phone)) || normReqName((r.firstName || "") + " " + (r.lastName || "")) === fullN;
+    });
+    if (!reqRec) {
+      reqRec = { id: newId("req"), status: "pending", createdAt: now };
+      data2.requests.push(reqRec);
+    }
+    Object.assign(reqRec, {
+      firstName: nameParts.firstName,
+      lastName: nameParts.lastName,
+      phone: phone || reqRec.phone || "",
+      email: email || reqRec.email || "",
+      gender: gender || reqRec.gender || "",
+      attend: attend,
+      guests: attend === "attending" ? requestedCount : 0,
+      plusOneName: attend === "attending" && body.plusOneName ? String(body.plusOneName).trim() : "",
+      message: message || reqRec.message || "",
+      channel: channel,
+      matchHint: nameHint || "",
+      updatedAt: now,
+    });
+    await writeData(data2);
+    res.status(202).json({ ok: true, mode: "pending", requestId: reqRec.id, status: "pending", firstName: reqRec.firstName, rsvpStatus: attend, attendingCount: reqRec.guests });
     return;
   }
 
