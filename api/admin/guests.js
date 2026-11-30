@@ -11,33 +11,7 @@ const CATEGORIES = Fields.CATEGORIES;
 //   POST { action: "approve", requestId, mode: "new", invitedFor }
 //   POST { action: "approve", requestId, mode: "link", guestId }
 //   POST { action: "decline" | "reopen", requestId }
-// People in a request: what they entered, or more when the name says so
-// ("Mr and Mrs X", "X & Wife" = 2).
-function requestParty(reqRec) {
-  const implied = Match.impliedPartySize(((reqRec.firstName || "") + " " + (reqRec.lastName || "")).trim()) || 0;
-  return Math.max(1, Number(reqRec.guests) || 1, implied);
-}
-function applyRequestToGuest(guest, reqRec, now) {
-  const party = requestParty(reqRec);
-  // approving a request for N people admits N, even if the invitation allowed fewer
-  if (reqRec.attend === "attending" && party > (Number(guest.invitedCount) || 1) + (guest.plusOneAllowed ? 1 : 0)) {
-    guest.invitedCount = party;
-    if (party === 2 && (guest.invitationType || "individual") === "individual") guest.invitationType = "couple";
-    if (party > 2) guest.invitationType = "family";
-  }
-  const cap = (Number(guest.invitedCount) || 1) + (guest.plusOneAllowed ? 1 : 0);
-  guest.rsvpStatus = reqRec.attend;
-  guest.attendingCount = reqRec.attend === "attending" ? Math.max(1, Math.min(party, cap)) : 0;
-  if (reqRec.plusOneName) guest.plusOneName = reqRec.plusOneName;
-  if (reqRec.message) {
-    guest.rsvpMessage = reqRec.message;
-    guest.notes = (guest.notes ? guest.notes + " | " : "") + "RSVP message: " + reqRec.message;
-  }
-  if (reqRec.phone && !guest.phone) guest.phone = reqRec.phone;
-  if (reqRec.gender) guest.gender = reqRec.gender;
-  guest.rsvpChannel = reqRec.channel || "web";
-  guest.rsvpAt = reqRec.updatedAt || reqRec.createdAt || now;
-}
+const { applyRequestToGuest, newGuestFromRequest } = require("../../lib/requests");
 
 async function handleRequestAction(body, res) {
   const data = await readData();
@@ -62,30 +36,7 @@ async function handleRequestAction(body, res) {
       applyRequestToGuest(guest, reqRec, now);
       guest.notes = (guest.notes ? guest.notes + " | " : "") + "RSVP request linked " + now.slice(0, 10);
     } else {
-      const party = requestParty(reqRec);
-      guest = {
-        id: newId("guest"),
-        firstName: reqRec.firstName || "",
-        lastName: reqRec.lastName || "",
-        phone: reqRec.phone || "",
-        email: "",
-        invitationType: party > 2 ? "family" : party === 2 ? "couple" : "individual",
-        familyName: "",
-        invitedFor: Fields.normCategory(body.invitedFor),
-        gender: reqRec.gender || "",
-        invitedCount: party,
-        plusOneAllowed: false,
-        rsvpStatus: "pending",
-        attendingCount: 0,
-        plusOneName: "",
-        notes: "Approved from RSVP request " + now.slice(0, 10),
-        checkedIn: false,
-        checkInTime: null,
-        checkInMethod: "",
-        createdAt: now,
-        rsvpAt: null,
-      };
-      applyRequestToGuest(guest, reqRec, now);
+      guest = newGuestFromRequest(reqRec, body.invitedFor, "Approved from RSVP request " + now.slice(0, 10), now);
       data.guests.push(guest);
     }
     reqRec.status = "approved";

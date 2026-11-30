@@ -8,19 +8,19 @@
 //                           ignored, every recognisable name word must belong to
 //                           one invitation (assets/js/guest-match.js). A name
 //                           alone may only claim an unanswered invitation. Anyone
-//                           we can't match is told their RSVP is waiting for
-//                           approval (202, mode "pending") and it is held in
-//                           Approvals for the couple to accept or decline.
+//                           we can't match is confirmed straight away: they are
+//                           added to the guest list as a new invitation flagged
+//                           "Needs review" (with an approved request as a trace).
 //                           Refused (403) once an RSVP deadline has passed.
 const { readData, writeData, newId } = require("../lib/blob-store");
 const Fields = require("../assets/js/guest-fields.js");
 const Match = require("../assets/js/guest-match.js");
 const Auth = require("../lib/auth");
 const Devices = require("../lib/devices");
+const Requests = require("../lib/requests");
 
 const CHANNELS = ["web", "whatsapp", "sms", "email", "call"];
 
-function normReqName(n) { return String(n || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function splitName(name) {
   var parts = String(name || "").trim().split(/\s+/);
   return { firstName: parts.shift() || "", lastName: parts.join(" ") };
@@ -142,37 +142,30 @@ module.exports = async function handler(req, res) {
       return;
     }
 
-    // Not matched to an invitation (by personal link, name, phone or email): the guest
-    // just sees their RSVP confirmed as waiting for approval, and the couple decide in
-    // the portal (Approvals), where it can be linked to the right invitation.
+    // Not matched to an invitation (by personal link, name, phone or email): the reply
+    // is confirmed straight away and they are added to the guest list, flagged
+    // "Needs review" in the portal so the couple can see who added themselves.
     var nameParts = splitName(body.name);
     if (!nameParts.firstName) { res.status(400).json({ error: "Please enter your full name" }); return; }
-    var fullN = normReqName(body.name);
-    var reqRec = (data2.requests = data2.requests || []).find(function (r) {
-      if (r.status !== "pending") return false;
-      if (body.requestId && r.id === body.requestId) return true;
-      return (phone && r.phone && Match.samePhone(r.phone, phone)) || normReqName((r.firstName || "") + " " + (r.lastName || "")) === fullN;
-    });
-    if (!reqRec) {
-      reqRec = { id: newId("req"), status: "pending", createdAt: now };
-      data2.requests.push(reqRec);
-    }
-    Object.assign(reqRec, {
-      firstName: nameParts.firstName,
-      lastName: nameParts.lastName,
-      phone: phone || reqRec.phone || "",
-      email: email || reqRec.email || "",
-      gender: gender || reqRec.gender || "",
-      attend: attend,
-      guests: attend === "attending" ? requestedCount : 0,
+    var reqRec = {
+      id: newId("req"), status: "approved", approvedAs: "auto", createdAt: now, updatedAt: now, decidedAt: now,
+      firstName: nameParts.firstName, lastName: nameParts.lastName, phone: phone, email: email, gender: gender,
+      attend: attend, guests: attend === "attending" ? requestedCount : 0,
       plusOneName: attend === "attending" && body.plusOneName ? String(body.plusOneName).trim() : "",
-      message: message || reqRec.message || "",
-      channel: channel,
-      matchHint: nameHint || "",
-      updatedAt: now,
-    });
+      message: message, channel: channel,
+    };
+    var added = Requests.newGuestFromRequest(reqRec, "", "Added by their own RSVP " + now.slice(0, 10) + " (not on the guest list)", now);
+    var maybeSame = nameHint === "answered" && found && found.guest ? [found.guest]
+      : nameHint === "shared" && found && found.ambiguous ? found.ambiguous : [];
+    added.reviewFlag = "Added by their own RSVP, not on the guest list" + (maybeSame.length
+      ? "; may be the same as " + maybeSame.slice(0, 3).map(function (g) { return ((g.firstName || "") + " " + (g.lastName || "")).trim(); }).join(", ")
+      : "");
+    if (!Auth.isAuthed(req)) Devices.admit(added, body.device, req.headers["user-agent"]);
+    data2.guests.push(added);
+    reqRec.guestId = added.id;
+    (data2.requests = data2.requests || []).push(reqRec);
     await writeData(data2);
-    res.status(202).json({ ok: true, mode: "pending", requestId: reqRec.id, status: "pending", firstName: reqRec.firstName, rsvpStatus: attend, attendingCount: reqRec.guests });
+    res.status(200).json(Object.assign({ ok: true, mode: "updated", matchedBy: "new", capped: false }, publicView(added, data2)));
     return;
   }
 

@@ -172,7 +172,7 @@ export const portalTransport: RsvpTransport = async (payload) => {
     updated: true,
     partySize: data.attendingCount,
     message:
-      (v.attendance === "attending" ? "Thank you! We cannot wait to celebrate with you." : "Thank you for letting us know. You will be missed.") + capped,
+      (v.attendance === "attending" ? "Accepted." : "Thank you for letting us know. You will be missed.") + capped,
   };
 };
 
